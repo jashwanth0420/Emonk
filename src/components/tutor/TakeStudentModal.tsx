@@ -1,8 +1,11 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
 import { UserPlus, BookOpen, Check, Sparkles, X } from 'lucide-react'
 import { takeStudentAction } from '@/app/(protected)/tutor/actions'
+import { broadcastSessionEvent } from '@/components/realtime/LiveSessionProtocol'
+import { soundEffects } from '@/lib/sound/soundEffects'
 
 interface Topic {
   id: string
@@ -25,6 +28,7 @@ interface TakeStudentModalProps {
 }
 
 export function TakeStudentModal({ student, topics, onSuccess }: TakeStudentModalProps) {
+  const router = useRouter()
   const [isOpen, setIsOpen] = useState(false)
   const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([])
   const [taskInstructions, setTaskInstructions] = useState('')
@@ -59,7 +63,16 @@ export function TakeStudentModal({ student, topics, onSuccess }: TakeStudentModa
       const res = await takeStudentAction(formData)
       if (res && !res.success) {
         setErrorMsg(res.error || 'Failed to assign student')
+        soundEffects.playError()
       } else {
+        soundEffects.playTap()
+        // Broadcast real-time event to the student's browser immediately!
+        await broadcastSessionEvent('TASK_ASSIGNED', {
+          studentId: student.id,
+          tutorName: res?.tutorName,
+          taskInstructions: res?.taskInstructions
+        })
+        router.refresh()
         setIsOpen(false)
         if (onSuccess) onSuccess()
       }

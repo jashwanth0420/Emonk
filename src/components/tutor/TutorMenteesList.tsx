@@ -1,8 +1,11 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
 import { CheckCircle2, Clock, BookOpen, Check, MessageSquare, ExternalLink } from 'lucide-react'
 import { grantAttendanceDirectAction } from '@/app/(protected)/tutor/actions'
+import { broadcastSessionEvent } from '@/components/realtime/LiveSessionProtocol'
+import { soundEffects } from '@/lib/sound/soundEffects'
 import Link from 'next/link'
 
 interface MenteeAttendance {
@@ -30,6 +33,7 @@ interface TutorMenteesListProps {
 }
 
 export function TutorMenteesList({ records }: TutorMenteesListProps) {
+  const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const [selectedRecord, setSelectedRecord] = useState<MenteeAttendance | null>(null)
   const [feedback, setFeedback] = useState('')
@@ -40,7 +44,15 @@ export function TutorMenteesList({ records }: TutorMenteesListProps) {
     formData.append('feedback', customFeedback || 'Attendance granted. Concept and task verified.')
 
     startTransition(async () => {
-      await grantAttendanceDirectAction(formData)
+      const res = await grantAttendanceDirectAction(formData)
+      soundEffects.playSuccess()
+      if (res?.studentId) {
+        await broadcastSessionEvent('ATTENDANCE_GRANTED', {
+          studentId: res.studentId,
+          attendanceId
+        })
+      }
+      router.refresh()
       setSelectedRecord(null)
       setFeedback('')
     })

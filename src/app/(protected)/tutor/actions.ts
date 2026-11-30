@@ -99,12 +99,14 @@ export async function reviewAttendanceAction(formData: FormData) {
 }
 
 /**
- * Tutor Self-Attendance Marking for 4:00 PM - 8:00 PM Session
+ * Tutor Self-Attendance Marking with Manual Time Availability Selection (4:00 PM - 8:00 PM)
  */
 export async function markTutorAttendanceAction(formData: FormData) {
-  const actionType = formData.get('actionType') as 'check_in' | 'check_out' | 'toggle_status'
+  const actionType = (formData.get('actionType') as string) || 'check_in'
   const newStatus = (formData.get('status') as string) || 'available'
-  const notes = (formData.get('notes') as string) || 'Lab Session 4:00 PM - 8:00 PM'
+  const startTime = (formData.get('startTime') as string) || '16:00'
+  const endTime = (formData.get('endTime') as string) || '20:00'
+  const customNotes = ((formData.get('notes') as string) || '').trim()
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -116,6 +118,14 @@ export async function markTutorAttendanceAction(formData: FormData) {
   const adminClient = createAdminClient()
   const today = new Date().toISOString().split('T')[0]
 
+  const cleanStart = startTime.length === 5 ? startTime : '16:00'
+  const cleanEnd = endTime.length === 5 ? endTime : '20:00'
+  const checkInTimestamp = `${today}T${cleanStart}:00`
+  const checkOutTimestamp = `${today}T${cleanEnd}:00`
+  const displayNotes = customNotes
+    ? `${customNotes} (Available ${cleanStart} - ${cleanEnd})`
+    : `Available ${cleanStart} - ${cleanEnd}`
+
   try {
     const { data: existing } = await adminClient
       .from('tutor_attendance')
@@ -124,13 +134,15 @@ export async function markTutorAttendanceAction(formData: FormData) {
       .eq('attendance_date', today)
       .maybeSingle()
 
-    if (actionType === 'check_in') {
+    if (actionType === 'check_in' || actionType === 'set_availability') {
       if (existing) {
-        // Update to available
         await adminClient
           .from('tutor_attendance')
           .update({
+            check_in_time: checkInTimestamp,
+            check_out_time: checkOutTimestamp,
             availability_status: 'available',
+            notes: displayNotes,
             updated_at: new Date().toISOString()
           })
           .eq('id', existing.id)
@@ -140,9 +152,10 @@ export async function markTutorAttendanceAction(formData: FormData) {
           .insert({
             tutor_id: user.id,
             attendance_date: today,
-            check_in_time: new Date().toISOString(),
+            check_in_time: checkInTimestamp,
+            check_out_time: checkOutTimestamp,
             availability_status: 'available',
-            notes: notes
+            notes: displayNotes
           })
       }
     } else if (actionType === 'check_out') {
@@ -261,9 +274,39 @@ export async function takeStudentAction(formData: FormData) {
     console.warn('Assignment linking note:', err)
   }
 
-  // 3. Upsert attendance record for today with assigned tutor & task instructions
+  // 3. Resolve or create question record for the assigned task & topics (satisfies question_attempts constraint)
   const defaultTask = taskInstructions || 'Review the assigned topics, implement the solutions, and explain your conceptual approach and complexity.'
+  let questionId: string | null = null
+  const primaryTopicId = topicIds[0] || null
 
+  try {
+    const { data: newQ } = await adminClient
+      .from('questions')
+      .insert({
+        topic_id: primaryTopicId,
+        question_text: defaultTask,
+        difficulty: 'medium',
+        expected_concepts: ['implementation', 'approach', 'complexity', 'edge cases'],
+        created_by: user.id,
+        is_active: true
+      })
+      .select('id')
+      .single()
+
+    if (newQ?.id) {
+      questionId = newQ.id
+    }
+  } catch (qErr) {
+    console.warn('Question creation note:', qErr)
+  }
+
+  if (!questionId) {
+    const { data: fallbackQ } = await adminClient.from('questions').select('id').limit(1).maybeSingle()
+    questionId = fallbackQ?.id || null
+  }
+
+  // 4. Upsert attendance record for today with assigned tutor, question_id, and task instructions
+  let resolvedAttendanceId: string | null = null
   const { data: existingAttendance } = await adminClient
     .from('attendance')
     .select('id')
@@ -272,6 +315,7 @@ export async function takeStudentAction(formData: FormData) {
     .maybeSingle()
 
   if (existingAttendance) {
+    resolvedAttendanceId = existingAttendance.id
     await adminClient
       .from('attendance')
       .update({
@@ -279,12 +323,13 @@ export async function takeStudentAction(formData: FormData) {
         assigned_at: new Date().toISOString(),
         assigned_topic_ids: topicIds.length > 0 ? topicIds : null,
         assigned_task_instructions: defaultTask,
+        question_id: questionId,
         status: 'question_assigned',
         tutor_feedback: null
       })
       .eq('id', existingAttendance.id)
   } else {
-    await adminClient
+    const { data: insertedAtt } = await adminClient
       .from('attendance')
       .insert({
         student_id: studentId,
@@ -295,16 +340,28 @@ export async function takeStudentAction(formData: FormData) {
         assigned_at: new Date().toISOString(),
         assigned_topic_ids: topicIds.length > 0 ? topicIds : null,
         assigned_task_instructions: defaultTask,
+        question_id: questionId,
         status: 'question_assigned'
       })
+      .select('id')
+      .single()
+    resolvedAttendanceId = insertedAtt?.id || null
   }
 
-  // 4. Update student's presence status
+  // 5. Update student's presence status
   await adminClient.from('profiles').update({
     current_session_status: 'in_mentorship'
   }).eq('id', studentId)
 
-  // 5. Update tutor attendance count
+  // 6. Get tutor profile full_name for real-time notification
+  const { data: tutorProfile } = await adminClient
+    .from('profiles')
+    .select('full_name')
+    .eq('id', user.id)
+    .maybeSingle()
+  const tutorName = tutorProfile?.full_name || 'Your Mentor'
+
+  // 7. Update tutor attendance count
   try {
     const { data: tutorAtt } = await adminClient
       .from('tutor_attendance')
@@ -334,7 +391,14 @@ export async function takeStudentAction(formData: FormData) {
   revalidatePath('/admin/dashboard')
   revalidatePath('/admin/analytics')
 
-  return { success: true }
+  return {
+    success: true,
+    studentId,
+    tutorId: user.id,
+    tutorName,
+    taskInstructions: defaultTask,
+    attendanceId: resolvedAttendanceId
+  }
 }
 
 /**
@@ -398,5 +462,5 @@ export async function grantAttendanceDirectAction(formData: FormData) {
   revalidatePath('/admin/dashboard')
   revalidatePath('/admin/analytics')
 
-  return { success: true }
+  return { success: true, studentId: att.student_id }
 }

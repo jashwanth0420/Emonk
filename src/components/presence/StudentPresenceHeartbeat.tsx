@@ -2,22 +2,25 @@
 
 import { useEffect } from 'react'
 import { pingStudentPresenceAction } from '@/app/(protected)/student/actions'
+import { broadcastSessionEvent } from '@/components/realtime/LiveSessionProtocol'
 
 export function StudentPresenceHeartbeat() {
   useEffect(() => {
-    // Ping immediately on mount
+    // Ping immediately on mount & broadcast to tutors
     pingStudentPresenceAction()
+    broadcastSessionEvent('STUDENT_PRESENCE', {})
 
-    // Heartbeat every 90 seconds while tab is active
+    // Heartbeat every 25 seconds while tab is active
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         pingStudentPresenceAction()
       }
-    }, 90000)
+    }, 25000)
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         pingStudentPresenceAction()
+        broadcastSessionEvent('STUDENT_PRESENCE', {})
       }
     }
 

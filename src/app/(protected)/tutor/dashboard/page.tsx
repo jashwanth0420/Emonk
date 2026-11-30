@@ -3,10 +3,9 @@ import { getFastUser } from '@/lib/supabase/server'
 import { DesignPageHeader } from '@/components/layout/DesignPageHeader'
 import { PillTabsBar } from '@/components/layout/PillTabsBar'
 import { TutorSelfAttendanceCard } from '@/components/tutor/TutorSelfAttendanceCard'
-import { StudentsOnlineList } from '@/components/tutor/StudentsOnlineList'
+import { StudentsOnlineList, StudentWithStatus } from '@/components/tutor/StudentsOnlineList'
 import { TutorMenteesList } from '@/components/tutor/TutorMenteesList'
-import { Users, CheckSquare, UserCheck, Sparkles, BookOpen } from 'lucide-react'
-import Link from 'next/link'
+import { Users, CheckSquare, UserCheck, BookOpen } from 'lucide-react'
 
 const tutorPillTabs = [
   { href: '/tutor/dashboard', label: 'Overview' },
@@ -17,7 +16,6 @@ const tutorPillTabs = [
 export default async function TutorDashboard() {
   const fastUser = await getFastUser()
   const userId = fastUser?.id || ''
-  const isAdmin = fastUser?.role === 'super_admin' || fastUser?.role === 'admin'
   const adminClient = createAdminClient()
 
   const now = new Date()
@@ -29,7 +27,7 @@ export default async function TutorDashboard() {
     year: 'numeric'
   })
 
-  // Concurrently fetch tutor attendance, profile, topics, students, and today's attendance records
+  // Concurrently fetch tutor attendance, profile, topics, all registered students, and today's attendance records
   const [
     { data: tutorProfile },
     { data: tutorAttData },
@@ -41,9 +39,13 @@ export default async function TutorDashboard() {
     adminClient.from('profiles').select('full_name, email, role').eq('id', userId).single(),
     adminClient.from('tutor_attendance').select('*').eq('tutor_id', userId).eq('attendance_date', today).maybeSingle(),
     adminClient.from('topics').select('id, name, category').eq('is_active', true).order('name'),
-    adminClient.from('profiles').select('id, full_name, email, register_number, department, year, last_seen_at, is_online, current_session_status').eq('role', 'student').eq('status', 'active'),
+    adminClient.from('profiles')
+      .select('id, full_name, email, register_number, department, year, last_seen_at, is_online, current_session_status')
+      .eq('role', 'student')
+      .eq('status', 'active')
+      .order('full_name'),
     adminClient.from('attendance')
-      .select('id, student_id, schedule_id, attendance_date, status, assigned_tutor_id, assigned_topic_ids, assigned_task_instructions, approved_by, tutor_feedback, student:student_id(full_name, register_number, department)')
+      .select('id, student_id, schedule_id, attendance_date, status, assigned_tutor_id, assigned_topic_ids, assigned_task_instructions, approved_by, tutor_feedback, student:student_id(full_name, register_number, department), tutor:assigned_tutor_id(full_name)')
       .eq('attendance_date', today),
     adminClient.from('question_attempts').select('id, attendance_id, student_id, answer_text, evaluation_status, ai_evaluation')
   ])
@@ -58,23 +60,35 @@ export default async function TutorDashboard() {
     studentTodayAttMap.set(att.student_id, att)
   })
 
-  // 1. Identify "Students Online" who can be taken
-  // A student is eligible if they are online/recent, and not yet claimed/approved by a tutor today
-  const studentsList = allStudents || []
-  const onlineStudents = studentsList.filter(s => {
+  // Format all registered students with real-time status so tutors can see and take any student
+  const studentsWithStatus: StudentWithStatus[] = (allStudents || []).map((s: any) => {
     const todayRecord = studentTodayAttMap.get(s.id)
-    const isAlreadyApproved = todayRecord?.status === 'approved'
-    // If student is already claimed by another tutor and in progress, skip from pool
-    const isClaimedByOther = todayRecord?.assigned_tutor_id && todayRecord.assigned_tutor_id !== userId
-    if (isAlreadyApproved || isClaimedByOther) return false
+    const isClaimedByMe = todayRecord?.assigned_tutor_id === userId || todayRecord?.approved_by === userId
+    const isApproved = todayRecord?.status === 'approved'
+    const assignedTutorObj = Array.isArray(todayRecord?.tutor) ? todayRecord.tutor[0] : todayRecord?.tutor
+    const isRecentlyActive = s.last_seen_at && (now.getTime() - new Date(s.last_seen_at).getTime()) < 3600000
 
-    // If marked online or active status or simply not yet taken today:
-    const isRecent = s.last_seen_at && (now.getTime() - new Date(s.last_seen_at).getTime()) < 3600000 // 1 hour
-    return s.is_online || isRecent || !todayRecord?.assigned_tutor_id
+    return {
+      id: s.id,
+      full_name: s.full_name,
+      email: s.email,
+      register_number: s.register_number,
+      department: s.department,
+      year: s.year,
+      last_seen_at: s.last_seen_at,
+      is_online: Boolean(s.is_online || isRecentlyActive),
+      current_session_status: s.current_session_status,
+      today_status: todayRecord?.status || 'not_started',
+      is_claimed_by_me: isClaimedByMe,
+      assigned_tutor_name: assignedTutorObj?.full_name,
+      assigned_tutor_id: todayRecord?.assigned_tutor_id,
+      is_approved: isApproved
+    }
   })
 
-  // 2. Identify "My Active Mentees Today"
-  // Records assigned to this tutor, or approved by this tutor today
+  const onlineCount = studentsWithStatus.filter(s => s.is_online).length
+
+  // Identify "My Active Mentees Today"
   const attemptsByAttendanceId = new Map<string, any>()
   attemptsData?.forEach(att => {
     attemptsByAttendanceId.set(att.attendance_id, att)
@@ -125,7 +139,7 @@ export default async function TutorDashboard() {
       {/* Horizontal Pill Tabs Bar */}
       <PillTabsBar tabs={tutorPillTabs} className="mb-2" />
 
-      {/* 1. Tutor Self-Attendance Card for 4:00 PM - 8:00 PM */}
+      {/* 1. Tutor Self-Attendance Card with Manual Time Selection (4:00 PM - 8:00 PM) */}
       <TutorSelfAttendanceCard
         tutorAttendance={tutorAttData || null}
         tutorName={tutorName}
@@ -135,13 +149,15 @@ export default async function TutorDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
         <div className="bg-white rounded-[28px] p-6 border border-black/[0.06] shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#737780]">Students in Waiting Pool</span>
+            <span className="text-xs font-semibold text-[#737780]">Students in Session Pool</span>
             <Users className="w-4 h-4 text-[#111315]" />
           </div>
           <div className="text-3xl font-bold text-[#111315] mt-3">
-            {onlineStudents.length}
+            {studentsWithStatus.length}
           </div>
-          <span className="text-[11px] text-[#737780] mt-1">Available to pick up and assign</span>
+          <span className="text-[11px] text-[#737780] mt-1">
+            {onlineCount > 0 ? `${onlineCount} Online Now &bull; Ready to Mentor` : `${studentsWithStatus.length} Registered Students Available`}
+          </span>
         </div>
 
         <div className="bg-[#EBFD78] rounded-[28px] p-6 shadow-sm flex flex-col justify-between text-[#111315]">
@@ -169,13 +185,13 @@ export default async function TutorDashboard() {
         </div>
       </div>
 
-      {/* 2. Main Section: Subheading "Students Online" with "Take Student" Actions */}
+      {/* 2. Main Section: "Students Online & Session Pool" with Full Visibility, Search & "Take Student" Actions */}
       <StudentsOnlineList
-        students={onlineStudents}
+        students={studentsWithStatus}
         topics={topics}
       />
 
-      {/* 3. "My Active Mentees Today" Section with Task Review & Approval */}
+      {/* 3. "My Active Mentees Today" Section with Task Review & One-Click Approval */}
       <TutorMenteesList
         records={myMenteesRecords}
       />

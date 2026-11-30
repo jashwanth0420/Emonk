@@ -174,22 +174,34 @@ const processedStudents = rawStudents.map((rawName, index) => {
 
 async function seedStudents() {
   console.log(`Starting seeding for ${processedStudents.length} students...`)
+  
+  // 1. Fetch all existing users with pagination
+  let allUsers = []
+  let page = 1
+  while (true) {
+    const { data, error } = await supabase.auth.admin.listUsers({ page, perPage: 100 })
+    if (error || !data || data.users.length === 0) break
+    allUsers.push(...data.users)
+    if (data.users.length < 100) break
+    page++
+  }
+  console.log(`Fetched ${allUsers.length} existing users from Supabase Auth.`)
+  const userByEmail = new Map(allUsers.map(u => [u.email?.toLowerCase(), u]))
+
   let successCount = 0
   let updatedCount = 0
   let errorCount = 0
 
   for (const student of processedStudents) {
     try {
-      // Check if user already exists in auth
-      const { data: listData } = await supabase.auth.admin.listUsers()
-      const existingUser = listData?.users?.find(u => u.email === student.email)
-
+      const lowerEmail = student.email.toLowerCase()
+      let existingUser = userByEmail.get(lowerEmail)
       let userId = null
 
       if (existingUser) {
         userId = existingUser.id
         // Update password to name followed by 123
-        await supabase.auth.admin.updateUserById(userId, {
+        const { error: updateError } = await supabase.auth.admin.updateUserById(userId, {
           password: student.password,
           user_metadata: {
             full_name: student.fullName,
@@ -197,7 +209,11 @@ async function seedStudents() {
             must_change_password: true
           }
         })
-        updatedCount++
+        if (updateError) {
+          console.error(`Error updating password for ${student.email}:`, updateError.message)
+        } else {
+          updatedCount++
+        }
       } else {
         // Create new user in auth
         const { data: authData, error: authError } = await supabase.auth.admin.createUser({
@@ -211,12 +227,13 @@ async function seedStudents() {
           }
         })
 
-        if (authError || !authData.user) {
+        if (authError || !authData?.user) {
           console.error(`Error creating auth user ${student.email}:`, authError?.message)
           errorCount++
           continue
         }
         userId = authData.user.id
+        userByEmail.set(lowerEmail, authData.user)
         successCount++
       }
 
@@ -237,7 +254,7 @@ async function seedStudents() {
       if (profileError) {
         console.error(`Error upserting profile for ${student.email}:`, profileError.message)
       } else {
-        console.log(`[OK] ${student.fullName} | Email: ${student.email} | Pass: ${student.password}`)
+        console.log(`[OK] ${student.fullName.padEnd(25)} | Email: ${student.email.padEnd(25)} | Pass: ${student.password}`)
       }
     } catch (err) {
       console.error(`Failed to process ${student.email}:`, err)

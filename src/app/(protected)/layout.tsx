@@ -1,6 +1,7 @@
 import { cookies, headers } from 'next/headers'
 import { logoutAction } from '@/app/(auth)/login/actions'
 import { AppSidebarRail, RailNavItem } from '@/components/layout/AppSidebarRail'
+import { LiveSessionProtocol } from '@/components/realtime/LiveSessionProtocol'
 
 export default async function ProtectedLayout({
   children,
@@ -10,8 +11,9 @@ export default async function ProtectedLayout({
   const cookieStore = await cookies()
   const headerList = await headers()
   
-  // Resolve role in 0ms from header or cookie
+  // Resolve role and userId in 0ms from header or cookie
   const role = headerList.get('x-user-role') || cookieStore.get('user_role')?.value || 'admin'
+  const userId = cookieStore.get('user_id')?.value || ''
 
   const isAdmin = role === 'super_admin' || role === 'admin'
   const isTutor = role === 'tutor'
@@ -76,6 +78,7 @@ export default async function ProtectedLayout({
 
         {/* Scrollable Viewport with Bottom Padding for Mobile Nav */}
         <main className="flex-1 w-full max-w-full pb-20 lg:pb-8">
+          <LiveSessionProtocol currentUserId={userId} currentUserRole={role} />
           {children}
         </main>
       </div>

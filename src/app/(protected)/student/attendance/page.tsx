@@ -120,6 +120,7 @@ export default async function AttendanceFlowPage() {
           <form action={submitAnswerAction} className="space-y-5" autoComplete="off">
             <input type="hidden" name="attendance_id" value={attendance.id} />
             <input type="hidden" name="question_id" value={attendance.question_id || ''} />
+            <input type="hidden" name="redirect_to" value="/student/attendance" />
             
             <div className="bg-[#F9FAFB] p-4 sm:p-5 rounded-2xl border border-black/[0.04] space-y-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#737780]">

@@ -159,6 +159,37 @@ class SoundManager {
       })
     } catch {}
   }
+
+  /**
+   * Gentle notification chime
+   */
+  public playChime() {
+    this.playSuccess()
+  }
+
+  /**
+   * Subtle low double-tap for error/warning
+   */
+  public playError() {
+    if (!this.enabled) return
+    try {
+      const ctx = this.getAudioContext()
+      if (!ctx) return
+      const t = ctx.currentTime
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.setValueAtTime(220, t)
+      osc.frequency.exponentialRampToValueAtTime(110, t + 0.05)
+      gain.gain.setValueAtTime(0.04, t)
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.06)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(t)
+      osc.stop(t + 0.07)
+    } catch {}
+  }
 }
 
 export const soundManager = new SoundManager()
+export const soundEffects = soundManager

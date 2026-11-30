@@ -105,11 +105,29 @@ export async function loginAction(formData: FormData) {
     cookieStore.set('must_change_password', 'true', { path: '/', httpOnly: false, sameSite: 'lax', maxAge: 60 * 60 * 24 })
   }
 
+  // Immediately mark student as online in database on login
+  if (role === 'student') {
+    try {
+      await adminClient.from('profiles').update({
+        is_online: true,
+        last_seen_at: new Date().toISOString(),
+        current_session_status: 'waiting_for_tutor'
+      }).eq('id', data.user.id)
+    } catch {}
+  }
+
   redirect(`/${basePath}/dashboard`)
 }
 
 export async function logoutAction() {
   const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (user) {
+    try {
+      const adminClient = createAdminClient()
+      await adminClient.from('profiles').update({ is_online: false }).eq('id', user.id)
+    } catch {}
+  }
   await supabase.auth.signOut()
   const cookieStore = await (await import('next/headers')).cookies()
   cookieStore.delete('user_role')

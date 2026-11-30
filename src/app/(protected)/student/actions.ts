@@ -127,6 +127,7 @@ export async function submitAnswerAction(formData: FormData) {
   const attendanceId = formData.get('attendance_id') as string
   let questionId = formData.get('question_id') as string
   const answerText = (formData.get('answer') as string)?.trim()
+  const redirectTo = (formData.get('redirect_to') as string) || '/student/dashboard'
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -134,12 +135,31 @@ export async function submitAnswerAction(formData: FormData) {
 
   const adminClient = createAdminClient()
 
-  // Ensure a valid question ID exists
-  if (!questionId) {
-    const fallbackQId = await retrieveQuestion([], user.id)
-    if (fallbackQId) {
-      questionId = fallbackQId
-      await adminClient.from('attendance').update({ question_id: fallbackQId }).eq('id', attendanceId)
+  // Ensure a valid question ID exists (satisfies NOT NULL foreign key on question_attempts)
+  if (!questionId || questionId === '') {
+    const { data: att } = await adminClient
+      .from('attendance')
+      .select('question_id, assigned_task_instructions')
+      .eq('id', attendanceId)
+      .maybeSingle()
+
+    if (att?.question_id) {
+      questionId = att.question_id
+    } else {
+      const { data: anyQ } = await adminClient.from('questions').select('id').limit(1).maybeSingle()
+      if (anyQ?.id) {
+        questionId = anyQ.id
+      } else {
+        const { data: newQ } = await adminClient.from('questions').insert({
+          question_text: att?.assigned_task_instructions || 'Review the assigned topics, implement the solutions, and explain your conceptual approach.',
+          difficulty: 'medium',
+          expected_concepts: ['implementation', 'approach', 'complexity']
+        }).select('id').single()
+        questionId = newQ?.id || null
+      }
+      if (questionId) {
+        await adminClient.from('attendance').update({ question_id: questionId }).eq('id', attendanceId)
+      }
     }
   }
 
@@ -193,5 +213,5 @@ export async function submitAnswerAction(formData: FormData) {
   revalidatePath('/tutor/attendance')
   revalidatePath('/tutor/dashboard')
 
-  redirect('/student/attendance')
+  redirect(redirectTo)
 }
